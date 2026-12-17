@@ -173,8 +173,8 @@ impl CudaContext {
     /// # Errors
     ///
     /// Returns [`BackendError::NoDevice`] when the CUDA driver or NVRTC library is missing or the
-    /// device does not exist, and [`BackendError::CreationFailed`] when the device lacks
-    /// concurrent managed memory access (required by [`Placement::Host`]).
+    /// device does not exist, and [`BackendError::CreationFailed`] when the device lacks managed
+    /// memory support (required by [`Placement::Host`]).
     pub fn with_ordinal(ordinal: usize) -> Result<Self> {
         // SAFETY: probing for the shared libraries only attempts to `dlopen` them.
         #[allow(unsafe_code)]
@@ -195,12 +195,16 @@ impl CudaContext {
             ctx.disable_event_tracking();
         }
         let attr = |a| ctx.attribute(a).map_err(creation("cuDeviceGetAttribute"));
-        if attr(sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_CONCURRENT_MANAGED_ACCESS)? == 0 {
+        if attr(sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_MANAGED_MEMORY)? == 0 {
             return Err(BackendError::CreationFailed(
-                "device lacks concurrent managed memory access (requires Linux and Pascal or \
-                 newer)"
-                    .to_owned(),
+                "device lacks managed memory support (requires Pascal or newer)".to_owned(),
             ));
+        }
+        if attr(sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_CONCURRENT_MANAGED_ACCESS)? == 0 {
+            tracing::warn!(
+                "device reports no concurrent managed memory access; managed host buffers will \
+                 use fallback access (common on Windows/WDDM)"
+            );
         }
         let sm_count = u32::try_from(attr(
             sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT,

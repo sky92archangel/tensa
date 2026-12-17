@@ -112,7 +112,7 @@ impl Allocation {
         };
         // SAFETY: `ptr`/`len_bytes` describe exactly this live managed allocation.
         #[allow(unsafe_code)]
-        unsafe {
+        let advised = unsafe {
             result::mem_advise(
                 self.ptr,
                 self.len_bytes,
@@ -127,13 +127,15 @@ impl Allocation {
                     device,
                 )
             })
+        };
+        if let Err(err) = advised {
+            tracing::debug!(
+                bytes = self.len_bytes,
+                %err,
+                "cuMemAdvise(keep_on_host) failed; continuing without residency hint"
+            );
         }
-        .map_err(|err| {
-            BackendError::Allocation(format!(
-                "cuMemAdvise failed for {} managed bytes: {err}",
-                self.len_bytes
-            ))
-        })
+        Ok(())
     }
 
     /// Places large managed allocations (scratch arenas, KV caches, weights) in device HBM so GPU
@@ -150,7 +152,7 @@ impl Allocation {
         };
         // SAFETY: `ptr`/`len_bytes` describe exactly this live managed allocation.
         #[allow(unsafe_code)]
-        unsafe {
+        let advised = unsafe {
             result::mem_advise(
                 self.ptr,
                 self.len_bytes,
@@ -165,13 +167,15 @@ impl Allocation {
                     host,
                 )
             })
+        };
+        if let Err(err) = advised {
+            tracing::debug!(
+                bytes = self.len_bytes,
+                %err,
+                "cuMemAdvise(prefer_device) failed; continuing without residency hint"
+            );
         }
-        .map_err(|err| {
-            BackendError::Allocation(format!(
-                "cuMemAdvise(prefer_device) failed for {} managed bytes: {err}",
-                self.len_bytes
-            ))
-        })
+        Ok(())
     }
 
     /// Device address of the allocation.
