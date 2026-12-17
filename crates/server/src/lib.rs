@@ -46,10 +46,9 @@ pub use plugin::{
 };
 pub use registry::{EndpointRecord, EndpointRegistryGuard};
 use tensa_runtime::{ArtifactStore, JobManager, ModelManager};
-use tokio::{
-    net::{TcpListener, UnixListener},
-    sync::watch,
-};
+#[cfg(unix)]
+use tokio::net::UnixListener;
+use tokio::{net::TcpListener, sync::watch};
 use tower_http::trace::TraceLayer;
 
 /// Default HTTP body limit (128 MiB to accommodate audio/image uploads while bounding DoS).
@@ -389,6 +388,7 @@ pub async fn serve_listener_with_shutdown(
     )
     .await;
 
+    #[cfg(unix)]
     let uds_task = if let Some(path) = uds_path {
         if let Some(parent) = path.parent() {
             tokio::fs::create_dir_all(parent).await?;
@@ -410,6 +410,16 @@ pub async fn serve_listener_with_shutdown(
             path_cleanup,
         ))
     } else {
+        None
+    };
+    #[cfg(not(unix))]
+    let uds_task: Option<(tokio::task::JoinHandle<()>, PathBuf)> = {
+        if let Some(path) = uds_path {
+            tracing::warn!(
+                socket = %path.display(),
+                "Unix domain sockets are not supported on this platform; skipping UDS listener"
+            );
+        }
         None
     };
 

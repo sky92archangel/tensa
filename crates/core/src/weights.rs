@@ -8,7 +8,7 @@
 use std::{
     collections::{BTreeSet, HashMap},
     fs::File,
-    os::unix::fs::FileExt,
+    io,
     path::{Path, PathBuf},
 };
 
@@ -20,6 +20,38 @@ use crate::{
     device::{Backend, DeviceBuffer, Placement},
     error::{BackendError, Result},
 };
+
+#[allow(clippy::disallowed_types)]
+fn read_exact_at(file: &File, dst: &mut [u8], offset: u64) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileExt;
+        file.read_exact_at(dst, offset)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileExt;
+        let mut done = 0_usize;
+        while done < dst.len() {
+            let n = file.seek_read(&mut dst[done..], offset + done as u64)?;
+            if n == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "failed to fill whole buffer",
+                ));
+            }
+            done += n;
+        }
+        Ok(())
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut f = file.try_clone()?;
+        f.seek(SeekFrom::Start(offset))?;
+        f.read_exact(dst)
+    }
+}
 
 #[derive(Debug, Deserialize)]
 struct SafetensorsIndex {
@@ -154,7 +186,7 @@ impl SafetensorsRepo {
             let file = File::open(path)?;
             let file_len = usize::try_from(file.metadata()?.len()).unwrap_or(usize::MAX);
             let mut len_buf = [0_u8; 8];
-            file.read_exact_at(&mut len_buf, 0)?;
+            read_exact_at(&file, &mut len_buf, 0)?;
             let header_len = usize::try_from(u64::from_le_bytes(len_buf)).map_err(|_| {
                 BackendError::InvalidArgs {
                     kernel: "SafetensorsRepo::open",
@@ -184,7 +216,7 @@ impl SafetensorsRepo {
                 });
             }
             let mut header_bytes = vec![0_u8; header_len];
-            file.read_exact_at(&mut header_bytes, 8)?;
+            read_exact_at(&file, &mut header_bytes, 8)?;
             let parsed: HashMap<String, serde_json::Value> = serde_json::from_slice(&header_bytes)
                 .map_err(|e| BackendError::InvalidArgs {
                     kernel: "SafetensorsRepo::open",
@@ -305,7 +337,7 @@ impl SafetensorsRepo {
                 ),
             });
         }
-        self.shards[meta.shard_idx].read_exact_at(dst, meta.file_offset as u64)?;
+        read_exact_at(&self.shards[meta.shard_idx], dst, meta.file_offset as u64)?;
         Ok(meta)
     }
 
@@ -323,7 +355,11 @@ impl SafetensorsRepo {
                 reason: format!("missing tensor '{name}'"),
             })?;
         let mut buf = vec![0_u8; meta.len_bytes];
-        self.shards[meta.shard_idx].read_exact_at(&mut buf, meta.file_offset as u64)?;
+        read_exact_at(
+            &self.shards[meta.shard_idx],
+            &mut buf,
+            meta.file_offset as u64,
+        )?;
         Ok((meta, buf))
     }
 
@@ -346,8 +382,11 @@ impl SafetensorsRepo {
             })?;
         let mut buf = dev.alloc_buffer(meta.len_bytes, Placement::Host)?;
         if meta.len_bytes > 0 {
-            self.shards[meta.shard_idx]
-                .read_exact_at(buf.as_mut_bytes()?, meta.file_offset as u64)?;
+            read_exact_at(
+                &self.shards[meta.shard_idx],
+                buf.as_mut_bytes()?,
+                meta.file_offset as u64,
+            )?;
         }
         Ok((meta.clone(), buf))
     }
@@ -386,8 +425,11 @@ impl SafetensorsRepo {
         let n_threads = 8_usize.min(spans.len().max(1));
         if n_threads <= 1 {
             for &(shard_idx, file_off, dst_off, len) in &spans {
-                self.shards[shard_idx]
-                    .read_exact_at(&mut dst_bytes[dst_off..dst_off + len], file_off)?;
+                read_exact_at(
+                    &self.shards[shard_idx],
+                    &mut dst_bytes[dst_off..dst_off + len],
+                    file_off,
+                )?;
             }
             return Ok(dst);
         }
@@ -411,7 +453,7 @@ impl SafetensorsRepo {
                 handles.push(s.spawn(move || -> Result<()> {
                     for &(shard_idx, file_off, dst_off, len) in span_chunk {
                         let rel = dst_off - slice_base;
-                        shards[shard_idx].read_exact_at(&mut slice[rel..rel + len], file_off)?;
+                        read_exact_at(&shards[shard_idx], &mut slice[rel..rel + len], file_off)?;
                     }
                     Ok(())
                 }));
